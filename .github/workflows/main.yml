@@ -140,4 +140,250 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/devops-learning:${{ github.sha }}
             ${{ secrets.DOCKERHUB_USERNAME }}/devops-learning:latest
 
+# ==================================================
+  # JOB 5 - PUBLISH RELEASE ARTIFACT
+  # ==================================================
+  upload:
+    name: 5. Publish WAR Artifact
+    needs: [build, test, docker]
+    runs-on: ubuntu-latest
 
+    steps:
+      - name: Download WAR
+        uses: actions/download-artifact@v4
+        with:
+          name: war-package
+          path: release
+
+      - name: Verify Release WAR
+        run: |
+          ls -lh release/devops-learning.war
+
+      - name: Publish Release WAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-war
+          path: release/devops-learning.war
+          retention-days: 30
+
+
+  # ==================================================
+  # JOB 6 - APPROVAL + PRODUCTION DEPLOYMENT
+  # ==================================================
+  deploy:
+    name: 6. Approval and Production Deployment
+    needs: upload
+    runs-on: ubuntu-latest
+
+    # GitHub pauses this job until production approval.
+    environment:
+      name: production
+
+    steps:
+
+      # ----------------------------------------------
+      # DOWNLOAD NEW WAR
+      # ----------------------------------------------
+      - name: Download New WAR
+        uses: actions/download-artifact@v4
+        with:
+          name: release-war
+          path: current
+
+      - name: Verify New WAR
+        run: |
+          ls -lh current/devops-learning.war
+
+
+      # ----------------------------------------------
+      # RETRIEVE PREVIOUS SUCCESSFUL WAR
+      # ----------------------------------------------
+      - name: Retrieve Previous Successful WAR
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+
+          WORKFLOW_ID=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows" \
+            --jq '.workflows[] |
+            select(.name == "Real-Time Tomcat CI-CD Pipeline") |
+            .id' | head -n 1)
+
+          if [ -z "$WORKFLOW_ID" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Workflow ID not found."
+            exit 0
+          fi
+
+          PREVIOUS_RUN_ID=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_ID/runs?branch=main&status=success&per_page=20" \
+            --jq "[.workflow_runs[] |
+            select(.id != ($GITHUB_RUN_ID | tonumber))][0].id // empty")
+
+          if [ -z "$PREVIOUS_RUN_ID" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "No previous successful run found."
+            exit 0
+          fi
+
+          mkdir -p previous
+
+          if gh run download "$PREVIOUS_RUN_ID" \
+              --repo "$GITHUB_REPOSITORY" \
+              --name release-war \
+              --dir previous; then
+
+            if [ -f previous/devops-learning.war ]; then
+              echo "available=true" >> "$GITHUB_OUTPUT"
+              echo "Previous WAR retrieved."
+            else
+              echo "available=false" >> "$GITHUB_OUTPUT"
+              echo "Previous WAR file not found."
+            fi
+
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Previous WAR artifact unavailable."
+          fi
+
+
+      # ----------------------------------------------
+      # DEPLOY NEW WAR TO TOMCAT
+      # ----------------------------------------------
+      - name: Deploy New WAR
+        id: deploy_new
+        env:
+          TOMCAT_URL: ${{ secrets.TOMCAT_URL }}
+          TOMCAT_USERNAME: ${{ secrets.TOMCAT_USERNAME }}
+          TOMCAT_PASSWORD: ${{ secrets.TOMCAT_PASSWORD }}
+        run: |
+          set -e
+          set +x
+
+          RESPONSE=$(curl --fail-with-body \
+            --silent --show-error \
+            --user "$TOMCAT_USERNAME:$TOMCAT_PASSWORD" \
+            --upload-file current/devops-learning.war \
+            "$TOMCAT_URL/deploy?path=/myapp&update=true")
+
+          echo "$RESPONSE"
+
+          echo "$RESPONSE" | grep -q "^OK"
+
+          echo "New WAR deployed successfully."
+
+
+      # ----------------------------------------------
+      # VERIFY DEPLOYMENT
+      # ----------------------------------------------
+      - name: Verify Deployment
+        env:
+          TOMCAT_URL: ${{ secrets.TOMCAT_URL }}
+        run: |
+          set -e
+
+          BASE_URL="${TOMCAT_URL%/manager/text}"
+
+          echo "Checking application health..."
+
+          curl --fail --show-error \
+            --retry 10 \
+            --retry-delay 5 \
+            --retry-connrefused \
+            "$BASE_URL/myapp/"
+
+          echo "Application verified successfully."
+
+
+      # ----------------------------------------------
+      # AUTOMATIC ROLLBACK
+      # ----------------------------------------------
+      - name: Automatic Rollback
+        if: failure() && steps.previous.outputs.available == 'true'
+        env:
+          TOMCAT_URL: ${{ secrets.TOMCAT_URL }}
+          TOMCAT_USERNAME: ${{ secrets.TOMCAT_USERNAME }}
+          TOMCAT_PASSWORD: ${{ secrets.TOMCAT_PASSWORD }}
+        run: |
+          set -e
+          set +x
+
+          echo "Deployment failed!"
+          echo "Restoring previous successful WAR..."
+
+          RESPONSE=$(curl --fail-with-body \
+            --silent --show-error \
+            --user "$TOMCAT_USERNAME:$TOMCAT_PASSWORD" \
+            --upload-file previous/devops-learning.war \
+            "$TOMCAT_URL/deploy?path=/myapp&update=true")
+
+          echo "$RESPONSE"
+
+          echo "$RESPONSE" | grep -q "^OK"
+
+          echo "Rollback completed."
+
+          BASE_URL="${TOMCAT_URL%/manager/text}"
+
+          curl --fail --show-error \
+            --retry 10 \
+            --retry-delay 5 \
+            --retry-connrefused \
+            "$BASE_URL/myapp/"
+
+          echo "Previous application is healthy."
+
+
+      # ----------------------------------------------
+      # ROLLBACK UNAVAILABLE
+      # ----------------------------------------------
+      - name: Rollback Not Available
+        if: failure() && steps.previous.outputs.available != 'true'
+        run: |
+          echo "No previous WAR artifact is available."
+          echo "Manual recovery may be required."
+
+
+  # ==================================================
+  # JOB 7 - EMAIL NOTIFICATION
+  # ==================================================
+  notify:
+    name: 7. Email Notification
+    needs: [build, test, docker, upload, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Send Pipeline Notification
+        uses: dawidd6/action-send-mail@v4
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+
+          subject: "CI/CD Pipeline Completed - ${{ github.repository }}"
+
+          to: ${{ secrets.EMAIL_TO }}
+          from: GitHub Actions
+
+          body: |
+            GitHub Actions CI/CD Pipeline Completed.
+
+            Repository: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Commit: ${{ github.sha }}
+
+            Build: ${{ needs.build.result }}
+            Tests: ${{ needs.test.result }}
+            Docker: ${{ needs.docker.result }}
+            Artifact: ${{ needs.upload.result }}
+            Deployment: ${{ needs.deploy.result }}
+
+            Workflow Execution:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
