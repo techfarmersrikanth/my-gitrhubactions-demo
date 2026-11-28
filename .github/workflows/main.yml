@@ -1,13 +1,50 @@
-name: learn-github-actions
-run-name: ${{ github.actor }} is learning GitHub Actions
+name: ci-cd pipeline deployment
 on: [push]
 jobs:
-  check-bats-version:
+#job -1 clone of source code
+  clone:
+    name: 1. clone src code
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v7
+      - name: checkout source code
+        uses: actions/checkout@v6
+
+# Job -2 maven build
+  build:
+    name: 2. maven build
+    needs: clone
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Source
+        uses: actions/download-artifact@v4
         with:
-          node-version: '24'
-      - run: npm install -g bats
-      - run: bats -v
+          name: source-code
+          path: source
+
+      - name: Extract Source
+        run: |
+          mkdir -p app
+          tar -xzf source/source.tar.gz -C app
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Maven Clean Package
+        working-directory: app
+        run: mvn clean package -DskipTests
+
+      - name: Verify WAR
+        run: |
+          ls -lh app/target/devops-learning.war
+
+      - name: Upload WAR Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: war-package
+          path: app/target/devops-learning.war
+          retention-days: 7
+
