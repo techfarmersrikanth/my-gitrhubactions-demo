@@ -62,3 +62,45 @@ jobs:
           path: app/target/devops-learning.war
           retention-days: 7
 
+# ==================================================
+  # JOB 3 - UNIT TESTING
+  # ==================================================
+  test:
+    name: 3. Unit Testing
+    needs: clone
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Source
+        uses: actions/download-artifact@v4
+        with:
+          name: source-code
+          path: source
+
+      - name: Extract Source
+        run: |
+          mkdir -p app
+          tar -xzf source/source.tar.gz -C app
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Execute Unit Tests
+        working-directory: app
+        run: mvn test
+
+      - name: Show Test Reports
+        if: always()
+        run: |
+          if [ -d app/target/surefire-reports ]; then
+            find app/target/surefire-reports \
+              -maxdepth 1 -type f
+          else
+            echo "No Surefire reports found."
+          fi
+
+
