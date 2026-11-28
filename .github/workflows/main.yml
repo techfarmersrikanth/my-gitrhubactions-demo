@@ -102,5 +102,42 @@ jobs:
           else
             echo "No Surefire reports found."
           fi
+ # ==================================================
+  # JOB 4 - DOCKER BUILD AND PUSH
+  # ==================================================
+  docker:
+    name: 4. Docker Build and Push
+    needs: [build, test]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download WAR
+        uses: actions/download-artifact@v4
+        with:
+          name: war-package
+          path: release
+
+      - name: Prepare Docker Build
+        run: |
+          cp release/devops-learning.war ./devops-learning.war
+          ls -lh devops-learning.war
+
+      - name: Docker Hub Login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/devops-learning:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/devops-learning:latest
 
 
