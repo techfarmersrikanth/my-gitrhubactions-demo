@@ -3,11 +3,25 @@ on: [push]
 jobs:
 #job -1 clone of source code
   clone:
-    name: 1. clone src code
+    name: 1. Clone Source Code
     runs-on: ubuntu-latest
+
     steps:
-      - name: checkout source code
-        uses: actions/checkout@v6
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Archive Source Code
+        run: |
+          tar --exclude=.git \
+              -czf "$RUNNER_TEMP/source.tar.gz" \
+              -C "$GITHUB_WORKSPACE" .
+
+      - name: Upload Source Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-code
+          path: ${{ runner.temp }}/source.tar.gz
+          retention-days: 7
 
 # Job -2 maven build
   build:
